@@ -9,6 +9,12 @@ extra radio or program: a conventional system with the two channels is enough.
 
 ## What it does
 
+- **Vessel map**: a page the plugin serves itself (by default at `http://127.0.0.1:8099/`, on the
+  computer the recorder runs on): every vessel on a map with its course and track, and a list you can
+  search, newest first. Click one for its details. A rescue beacon shows as a red banner. The map
+  tiles come from OpenStreetMap, so the map needs internet; the list works without it. What the
+  plugin knows of each vessel is kept in its data folder (`vessels.json`) across restarts, for 7
+  days after it was last heard.
 - **Vessels**: every message updates what the plugin knows of its vessel (name, call sign, type,
   destination, last position). The plugin's card shows the messages decoded and the vessels heard in
   the last 10 minutes.
@@ -44,6 +50,8 @@ One RTL-SDR centred near 162.25 MHz covers both AIS channels and NOAA Weather Ra
 
 | Setting | Key | Default | |
 |---|---|---|---|
+| Map address | `map` | `127.0.0.1:8099` | Where the map is served. `0.0.0.0:8099` for other devices on the network; empty for no map |
+| Station name | `station` | empty | Shown at the top of the map |
 | Send NMEA to | `udp` | empty | `host:port`, one a line; `#` starts a comment |
 | Keep position reports with calls | `positions` | off | |
 
@@ -70,8 +78,10 @@ In Trunk Recorder Pro (0.6.0 or later), **Plugins → Add from a file…** and c
 ```sh
 cargo test                                            # unit tests and the Cathlamet captures
 cargo run --release --example decode -- <tap files>   # decode saved fm.discriminator taps
+cargo run --release --example map -- 127.0.0.1:8099 <tap files>   # the map, from saved taps
 ```
 
 ## License
 
-MIT (see LICENSE).
+MIT (see LICENSE). The map page includes [Leaflet](https://leafletjs.com) 1.9.4, BSD-2-Clause
+(`src/assets/LEAFLET-LICENSE`).

@@ -3,6 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use schemars::JsonSchema;
@@ -10,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use trunk_recorder_plugin::{Endpoint, EndpointState, Host, Manifest, Metrics, NoConfig, Plugin, Product, ProductData, Setup, State, Tap, TapChunk, TapData};
 
+use crate::fleet::{Fleet, Vessel};
 use crate::message::{self, Message};
+use crate::web::{self, Station};
 use crate::{demod, nmea};
 
 /// The two AIS channels, Hz.
@@ -25,17 +29,30 @@ const OVERLAP_S: f64 = 0.5;
 const STALE: Duration = Duration::from_secs(120);
 /// Messages kept for a stream whose call hasn't been named yet.
 const HELD_MOST: usize = 64;
-/// A vessel counts as heard for this long.
-const RECENT: Duration = Duration::from_secs(600);
+/// A vessel counts as heard for this long, s.
+const RECENT_S: f64 = 600.0;
+/// Vessels not heard for this long are forgotten, s.
+const FORGET_S: f64 = 7.0 * 86400.0;
+/// The vessels are saved this often.
+const SAVE_EVERY: Duration = Duration::from_secs(60);
 /// A beacon's notice stays this long after it was last heard.
 const BEACON_FOR: Duration = Duration::from_secs(1800);
 /// Metrics are sent at most this often.
 const METRICS_EVERY: Duration = Duration::from_secs(10);
 
 /// The plugin's settings.
-#[derive(Serialize, Deserialize, JsonSchema, Default)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
+    /// Map address
+    ///
+    /// Where the vessel map is served, `host:port`: open `http://<it>/` in a browser. `127.0.0.1:8099`
+    /// is this computer only; `0.0.0.0:8099` lets others on the network see it. Empty: no map.
+    pub map: String,
+    /// Station name
+    ///
+    /// Shown at the top of the map ("Cathlamet").
+    pub station: String,
     /// Send NMEA to
     ///
     /// Each message as `!AIVDM` sentences over UDP, to every `host:port` here, one a line: OpenCPN,
@@ -50,18 +67,10 @@ pub struct Config {
     pub positions: bool,
 }
 
-/// What's known of a vessel (or beacon, or station), from everything it has sent.
-#[derive(Clone, Debug, Default)]
-struct Vessel {
-    name: String,
-    callsign: String,
-    ship_type: Option<u8>,
-    destination: String,
-    lat: Option<f64>,
-    lon: Option<f64>,
-    sog: Option<f64>,
-    heard: Option<Instant>,
-    messages: u64,
+impl Default for Config {
+    fn default() -> Self {
+        Config { map: "127.0.0.1:8099".into(), station: String::new(), udp: String::new(), positions: false }
+    }
 }
 
 /// One transmission on one channel, being decoded.
@@ -91,7 +100,12 @@ pub struct AisPlugin {
     host: Host,
     positions: bool,
     streams: HashMap<u64, Stream>,
-    vessels: HashMap<u32, Vessel>,
+    fleet: Arc<Mutex<Fleet>>,
+    station: Arc<Mutex<Station>>,
+    /// Where the vessels are kept across restarts.
+    saved_to: PathBuf,
+    last_save: Instant,
+    map_url: Option<String>,
     socket: Option<UdpSocket>,
     targets: Vec<Target>,
     /// Ties the parts of a split message together (0–9).
@@ -140,11 +154,29 @@ impl Plugin for AisPlugin {
         if !targets.is_empty() {
             host.info(format!("sending NMEA to {}", targets.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ")));
         }
+        let saved_to = setup.data_dir.join("vessels.json");
+        let mut f = Fleet::load(&saved_to);
+        f.prune(now_s(), FORGET_S);
+        let fleet = Arc::new(Mutex::new(f));
+        let station = Arc::new(Mutex::new(Station { name: setup.config.station.trim().to_string(), messages: 0 }));
+        let map = setup.config.map.trim();
+        let map_url = if map.is_empty() {
+            None
+        } else {
+            let at = web::serve(map, fleet.clone(), station.clone())?;
+            let shown = if at.ip().is_unspecified() { format!("http://<this computer>:{}/", at.port()) } else { format!("http://{at}/") };
+            host.info(format!("vessel map at {shown}"));
+            Some(shown)
+        };
         Ok(AisPlugin {
             host,
             positions: setup.config.positions,
             streams: HashMap::new(),
-            vessels: HashMap::new(),
+            fleet,
+            station,
+            saved_to,
+            last_save: Instant::now(),
+            map_url,
             socket,
             targets,
             seq: 0,
@@ -215,6 +247,10 @@ impl Plugin for AisPlugin {
         }
         self.send_metrics(any);
     }
+
+    fn shutdown(&mut self, _grace: Duration) {
+        self.save();
+    }
 }
 
 impl AisPlugin {
@@ -228,9 +264,8 @@ impl AisPlugin {
             self.seq = (self.seq + 1) % 10;
         }
         self.send_nmea(&sentences);
-        let v = self.vessels.entry(m.mmsi).or_default();
-        learn(v, &m);
-        let v = v.clone();
+        self.station.lock().unwrap_or_else(|e| e.into_inner()).messages = self.messages;
+        let v = self.fleet.lock().unwrap_or_else(|e| e.into_inner()).learn(&m, now_s()).clone();
 
         let beacon = message::beacon(m.mmsi).or((m.status == Some(14)).then_some("AIS-SART"));
         if let Some(kind) = beacon {
@@ -277,7 +312,13 @@ impl AisPlugin {
             return;
         }
         self.last_metrics = Some(Instant::now());
-        let recent = self.vessels.values().filter(|v| v.heard.is_some_and(|t| t.elapsed() < RECENT)).count();
+        if self.last_save.elapsed() >= SAVE_EVERY {
+            self.save();
+        }
+        let (recent, known) = {
+            let f = self.fleet.lock().unwrap_or_else(|e| e.into_inner());
+            (f.recent(now_s(), RECENT_S), f.vessels.len())
+        };
         let mut m = Metrics {
             endpoints: self
                 .targets
@@ -300,28 +341,21 @@ impl AisPlugin {
         };
         m.extra.insert("messages".into(), json!(self.messages));
         m.extra.insert("vessels heard, 10 min".into(), json!(recent));
-        m.extra.insert("vessels known".into(), json!(self.vessels.len()));
+        m.extra.insert("vessels known".into(), json!(known));
+        if let Some(url) = &self.map_url {
+            m.extra.insert("map".into(), json!(url));
+        }
         self.host.metrics(&m);
     }
-}
 
-/// Merge what a message says into its vessel.
-fn learn(v: &mut Vessel, m: &Message) {
-    let set = |field: &mut String, s: &str| {
-        if !s.is_empty() {
-            *field = s.to_string();
+    fn save(&mut self) {
+        self.last_save = Instant::now();
+        let mut f = self.fleet.lock().unwrap_or_else(|e| e.into_inner());
+        f.prune(now_s(), FORGET_S);
+        if let Err(e) = f.save(&self.saved_to) {
+            self.host.warn(format!("can't save the vessels to {} ({e})", self.saved_to.display()));
         }
-    };
-    set(&mut v.name, &m.name);
-    set(&mut v.callsign, &m.callsign);
-    set(&mut v.destination, &m.destination);
-    v.ship_type = m.ship_type.or(v.ship_type);
-    if m.lat.is_some() {
-        (v.lat, v.lon) = (m.lat, m.lon);
     }
-    v.sog = m.sog.or(v.sog);
-    v.heard = Some(Instant::now());
-    v.messages += 1;
 }
 
 /// The `ais` product: the message's fields, the vessel as known, its sentences, and a line of text.
@@ -408,8 +442,11 @@ mod tests {
         unarmor("15NWjwPP1Bo;=5DJJ1ki<ww82@E:", 0).unwrap()
     }
 
-    fn run(config: serde_json::Value, msgs: Vec<HostMessage>) -> testing::Output {
+    fn run(mut config: serde_json::Value, msgs: Vec<HostMessage>) -> testing::Output {
         let dir = testing::temp_dir("ais");
+        if config.get("map").is_none() {
+            config["map"] = json!("");
+        }
         let mut all = vec![HostMessage::Hello(testing::hello(&dir, config))];
         all.extend(msgs);
         testing::run::<AisPlugin>(all)
@@ -501,6 +538,29 @@ mod tests {
         let last = m.last().expect("metrics");
         assert_eq!(last.extra["messages"], 1);
         assert_eq!(last.endpoints[0].state, EndpointState::Up);
+    }
+
+    #[test]
+    fn the_map_shows_the_vessels_and_they_are_kept_for_next_time() {
+        use std::io::{Read, Write};
+        let dir = testing::temp_dir("ais-map");
+        let hello = testing::hello(&dir, json!({ "map": "127.0.0.1:0", "station": "Cathlamet" }));
+        let mut msgs = vec![HostMessage::Hello(hello)];
+        msgs.extend(chunks(&modulate(&type1(), 22_050.0), 161_975_000.0, 4, Some(21)));
+        let out = testing::run::<AisPlugin>(msgs);
+        let url = out.metrics().last().unwrap().extra["map"].as_str().unwrap().to_string();
+        let addr = url.trim_start_matches("http://").trim_end_matches('/');
+        let mut c = std::net::TcpStream::connect(addr).unwrap();
+        write!(c, "GET /vessels.json HTTP/1.1\r\n\r\n").unwrap();
+        let mut body = String::new();
+        c.read_to_string(&mut body).unwrap();
+        let v: serde_json::Value = serde_json::from_str(body.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!((v["station"].as_str(), v["vessels"][0]["mmsi"].as_u64()), (Some("Cathlamet"), Some(367_653_630)));
+        // Saved when it stopped, and read back when it starts again.
+        let saved = std::fs::read_to_string(dir.join("data/vessels.json")).unwrap();
+        assert!(saved.contains("367653630"), "{saved}");
+        let again = testing::run::<AisPlugin>([HostMessage::Hello(testing::hello(&dir, json!({ "map": "" })))]);
+        assert!(again.ready());
     }
 
     #[test]

@@ -4,8 +4,10 @@
 //! [`nmea`] writes them as `!AIVDM` sentences, and [`plugin`] ties it to the recorder.
 
 pub mod demod;
+pub mod fleet;
 pub mod message;
 pub mod nmea;
 pub mod plugin;
 #[doc(hidden)]
 pub mod testing;
+pub mod web;
