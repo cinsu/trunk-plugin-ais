@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+- **Vessel map**: a page the plugin serves (setting **Map address**, `127.0.0.1:8099` by default)
+  with every vessel on a map, its course and track, a searchable list, details on a click, and a
+  banner for rescue beacons. Leaflet is built in, so the page loads nothing from outside but the map
+  tiles; without them the list still works.
+- Vessels are kept across restarts (`vessels.json` in the plugin's data folder), for 7 days after
+  they were last heard.
+- **Station name** setting, shown on the map.
+
 ## [0.1.0]
 
 The first version.

@@ -55,7 +55,7 @@ fn the_plugin_on_the_cathlamet_captures() {
     let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();
     files.sort();
     let tmp = testing::temp_dir("ais-captures");
-    let mut msgs = vec![HostMessage::Hello(testing::hello(&tmp, serde_json::json!({})))];
+    let mut msgs = vec![HostMessage::Hello(testing::hello(&tmp, serde_json::json!({ "map": "" })))];
     for (n, f) in files.iter().enumerate() {
         let (_, pcm) = read_wav(f).unwrap();
         let freq: f64 = f.file_name().unwrap().to_str().unwrap().split('_').nth(1).unwrap().split('-').next().unwrap().parse().unwrap();
