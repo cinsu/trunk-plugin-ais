@@ -1,0 +1,24 @@
+[package]
+# The plugin's id: it names the executable, the release files and the plugin's entry in the registry.
+name = "trunk-plugin-ais"
+version = "0.1.0"
+edition = "2024"
+description = "Decodes AIS ship reports from the two marine AIS channels: vessels, NMEA out over UDP, and rescue-beacon alerts."
+license = "MIT"
+repository = "https://github.com/cinsu/trunk-plugin-ais"
+authors = ["Justin Roberts"]
+publish = false
+
+[lib]
+name = "trunk_plugin_ais"
+
+[dependencies]
+trunk-recorder-plugin = "0.20.0"
+# The settings form is drawn from the config structs' JSON Schema. Keep the major version the SDK uses (1).
+schemars = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+strip = true
+lto = true
