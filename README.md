@@ -7,6 +7,12 @@ where they are, where they're going, and rescue beacons.
 It reads the FM discriminator tap (`tap.fm.discriminator`) of those two channels, so it needs no
 extra radio or program: a conventional system with the two channels is enough.
 
+## Status
+
+Work in progress, shared early. It isn't in Trunk Recorder Pro's plugin store yet: install a
+release with **Install from GitHub…** (below). Tested on the lower Columbia River at Cathlamet, WA,
+with Trunk Recorder Pro 0.6.2 on macOS. Settings may still change before it's listed.
+
 ## What it does
 
 - **Vessel map**: a page the plugin serves itself (by default at `http://127.0.0.1:8099/`, on the
@@ -66,14 +72,21 @@ least certain bits flipped, and kept only if it then checks and its text reads l
 On five minutes heard at Cathlamet, WA (`tests/captures`, 223 tap files) it finds 105 different
 messages from 14 vessels, out to about 35 km downriver.
 
-## Building and installing
+## Installing
+
+In Trunk Recorder Pro (0.6.0 or later), open **Plugins**, press **Install from GitHub…** and give
+`https://github.com/cinsu/trunk-plugin-ais`. The release's files are checked against its `SHA256SUMS`;
+as it isn't in the plugin store, the recorder marks it **Not reviewed**. Then set up the channels
+(above) and turn it on for the AIS system only.
+
+## Building
 
 ```sh
 cargo build --release
 ```
 
-In Trunk Recorder Pro (0.6.0 or later), **Plugins → Add from a file…** and choose
-`target/release/trunk-plugin-ais`.
+Then **Plugins → Add from a file…** and choose `target/release/trunk-plugin-ais`; after a rebuild,
+**Reinstall** on its card runs the new build.
 
 ```sh
 cargo test                                            # unit tests and the Cathlamet captures

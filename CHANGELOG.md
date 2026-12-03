@@ -1,6 +1,12 @@
 # Changelog
 
-## [Unreleased]
+## [0.1.1]
+
+The first public release. Not in the plugin store yet: install it with **Install from GitHub…**
+(`https://github.com/cinsu/trunk-plugin-ais`). Needs Trunk Recorder Pro 0.6.0 or later.
+
+Everything in 0.1.0 (decoding AIS from the recorder's FM discriminator tap, vessel names and
+destinations kept with their calls, NMEA over UDP, rescue-beacon warnings), and:
 
 - **Vessel map**: a page the plugin serves (setting **Map address**, `127.0.0.1:8099` by default)
   with every vessel on a map, its course and track, a searchable list, details on a click, and a
