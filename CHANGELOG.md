@@ -1,0 +1,29 @@
+# Changelog
+
+## [0.1.1]
+
+The first public release. Not in the plugin store yet: install it with **Install from GitHub…**
+(`https://github.com/cinsu/trunk-plugin-ais`). Needs Trunk Recorder Pro 0.6.0 or later.
+
+Everything in 0.1.0 (decoding AIS from the recorder's FM discriminator tap, vessel names and
+destinations kept with their calls, NMEA over UDP, rescue-beacon warnings), and:
+
+- **Vessel map**: a page the plugin serves (setting **Map address**, `127.0.0.1:8099` by default)
+  with every vessel on a map, its course and track, a searchable list, details on a click, and a
+  banner for rescue beacons. Leaflet is built in, so the page loads nothing from outside but the map
+  tiles; without them the list still works.
+- Vessels are kept across restarts (`vessels.json` in the plugin's data folder), for 7 days after
+  they were last heard.
+- **Station name** setting, shown on the map.
+
+## [0.1.0]
+
+The first version.
+
+- Decodes AIS from the recorder's FM discriminator tap on 161.975 and 162.025 MHz: message types 1–5,
+  11, 12, 14, 18, 19, 21, 24 and 27 read; every type with a good CRC passed on as NMEA.
+- Vessel names, destinations, safety messages and rescue beacons kept with the call they came on
+  (`ais` products); position reports too if asked.
+- NMEA `!AIVDM` sentences over UDP to any number of `host:port`s.
+- Rescue beacons (AIS-SART, man-overboard, EPIRB-AIS) shown as a warning on the plugin's card.
+- Needs Trunk Recorder Pro 0.6.0 or later.

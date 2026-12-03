@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AIS</title>
+<link rel="stylesheet" href="leaflet.css">
+<style>
+:root {
+  --bg: #dfe6ea; --panel: #f6f8f9; --ink: #142028; --muted: #5d6e79; --rule: #c9d3d9;
+  --sel: #e4ecf0; --stale: 0.45;
+  --cargo: #1f4e8c; --tanker: #7a3b1d; --passenger: #1d7a4e; --tug: #b5730a; --fishing: #0f7c86;
+  --pleasure: #6b3fa0; --official: #2b2b2b; --other: #7d8a93; --beacon: #c8261d;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e1418; --panel: #151d23; --ink: #e3eaee; --muted: #8b9ba5; --rule: #26323a; --sel: #1d2830;
+    --cargo: #6fa0e8; --tanker: #e0915f; --passenger: #5fd39a; --tug: #f2b440; --fishing: #4fd1d9;
+    --pleasure: #b593e8; --official: #d0d6da; --other: #8b9ba5; --beacon: #ff5b4f;
+    color-scheme: dark;
+  }
+  :root:not([data-theme="light"]) .leaflet-tile-pane { filter: invert(1) hue-rotate(185deg) brightness(0.9) contrast(0.9); }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { background: var(--bg); color: var(--ink); font: 500 15px/1.35 "Barlow Semi Condensed", "Avenir Next Condensed", "Roboto Condensed", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+.app { display: grid; grid-template-columns: minmax(0, 1fr) 380px; height: 100%; }
+#map { height: 100%; background: var(--bg); }
+aside { display: flex; flex-direction: column; min-height: 0; background: var(--panel); border-left: 1px solid var(--rule); }
+header { padding: 16px 18px 12px; border-bottom: 1px solid var(--rule); }
+h1 { margin: 0; font-size: 1.6rem; font-weight: 700; letter-spacing: -0.01em; }
+.sub { color: var(--muted); margin-top: 2px; }
+.sub b { color: var(--ink); font-weight: 700; }
+.tools { display: flex; gap: 10px; align-items: center; margin-top: 12px; }
+.tools input[type=search] { flex: 1; min-width: 0; font: inherit; padding: 6px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--bg); color: var(--ink); }
+.tools label { color: var(--muted); white-space: nowrap; display: flex; align-items: center; gap: 5px; cursor: pointer; }
+#alert { display: none; background: var(--beacon); color: #fff; padding: 10px 18px; font-weight: 700; }
+#alert.on { display: block; }
+ol { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
+li { display: grid; grid-template-columns: 6px minmax(0, 1fr) auto; gap: 0 12px; padding: 9px 18px 9px 0; border-bottom: 1px solid var(--rule); cursor: pointer; }
+li:hover, li.sel { background: var(--sel); }
+li.stale { opacity: var(--stale); }
+li .swatch { border-radius: 0 3px 3px 0; }
+li .name { font-weight: 700; font-size: 1.05rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+li .what { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+li .right { text-align: right; color: var(--muted); }
+li .right b { display: block; color: var(--ink); font-weight: 500; }
+li.beacon .name { color: var(--beacon); }
+.empty { padding: 18px; color: var(--muted); }
+:focus-visible { outline: 3px solid var(--cargo); outline-offset: 1px; }
+.leaflet-popup-content { font: 500 14px/1.4 "Barlow Semi Condensed", "Avenir Next Condensed", "Roboto Condensed", system-ui, sans-serif; margin: 10px 14px; }
+.leaflet-popup-content h3 { margin: 0 0 2px; font-size: 1.1rem; }
+.leaflet-popup-content dl { display: grid; grid-template-columns: auto 1fr; gap: 1px 10px; margin: 6px 0; }
+.leaflet-popup-content dt { color: #5d6e79; }
+.leaflet-popup-content dd { margin: 0; }
+.ship { background: none; border: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .ship.beacon svg { animation: pulse 1s ease-in-out infinite alternate; }
+  @keyframes pulse { from { transform: scale(0.85); } to { transform: scale(1.25); } }
+}
+@media (max-width: 760px) {
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: 55vh minmax(0, 1fr); }
+  aside { border-left: 0; border-top: 1px solid var(--rule); }
+  header { padding: 12px 16px 10px; }
+  li { padding-right: 16px; }
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <div id="map" role="region" aria-label="Map of vessels"></div>
+  <aside>
+    <div id="alert" role="alert"></div>
+    <header>
+      <h1 id="title">AIS</h1>
+      <div class="sub" id="summary">Waiting for the first vessels…</div>
+      <div class="tools">
+        <input type="search" id="q" placeholder="Find a vessel, MMSI or destination" aria-label="Find a vessel">
+        <label><input type="checkbox" id="recent" checked> Last 10 min</label>
+      </div>
+    </header>
+    <ol id="list" aria-label="Vessels"></ol>
+  </aside>
+</div>
+<script src="leaflet.js"></script>
+<script>
+"use strict";
+const RECENT_S = 600;
+const CLASSES = {
+  cargo: "cargo", tanker: "tanker", passenger: "passenger", tug: "tug", towing: "tug", pilot: "official",
+  "search and rescue": "official", "law enforcement": "official", military: "official", medical: "official", "port tender": "official",
+  fishing: "fishing", "pleasure craft": "pleasure", sailing: "pleasure",
+  "AIS-SART": "beacon", "man-overboard beacon": "beacon", "EPIRB-AIS": "beacon",
+};
+const STATUS = ["under way", "at anchor", "not under command", "restricted manoeuvrability", "constrained by draught", "moored", "aground", "fishing", "under way sailing"];
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue("--" + name).trim();
+const cls = (v) => v.beacon ? "beacon" : (CLASSES[v.kind] || "other");
+const label = (v) => v.name || "MMSI " + v.mmsi;
+const ago = (s) => s < 60 ? Math.round(s) + " s" : s < 3600 ? Math.round(s / 60) + " min" : s < 86400 ? Math.round(s / 3600) + " h" : Math.round(s / 86400) + " d";
+const el = (tag, props = {}, kids = []) => { const e = document.createElement(tag); Object.assign(e, props); kids.forEach((k) => e.append(k)); return e; };
+
+// The list works without the map (no Leaflet, or no tiles without internet).
+const map = window.L ? L.map("map", { zoomControl: true, attributionControl: true }) : null;
+if (map) {
+  L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(map);
+  map.setView([46.2, -123.4], 11);
+} else {
+  document.getElementById("map").textContent = "The map couldn't load.";
+}
+const markers = new Map(), tracks = new Map();
+let fitted = false, selected = null, data = { vessels: [], now: 0 };
+
+function icon(v) {
+  const c = css(cls(v)), moving = (v.sog ?? 0) >= 0.5 && v.cog != null;
+  const shape = moving
+    ? `<svg width="22" height="22" viewBox="-11 -11 22 22" style="transform: rotate(${v.cog}deg)"><path d="M0 -10 L6 8 L0 4 L-6 8 Z" fill="${c}" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg>`
+    : `<svg width="16" height="16" viewBox="-8 -8 16 16"><circle r="5.5" fill="${c}" stroke="#fff" stroke-width="1.5"/></svg>`;
+  return L.divIcon({ className: "ship" + (v.beacon ? " beacon" : ""), html: shape, iconSize: moving ? [22, 22] : [16, 16] });
+}
+
+function popup(v) {
+  const rows = [
+    ["MMSI", String(v.mmsi)], ["Call sign", v.callsign], ["Type", v.kind], ["Destination", v.destination],
+    ["Speed", v.sog != null ? v.sog.toFixed(1) + " kn" : ""], ["Course", v.cog != null ? Math.round(v.cog) + "°" : ""],
+    ["Status", v.status != null ? STATUS[v.status] || "" : ""], ["Position", v.lat != null ? v.lat.toFixed(5) + ", " + v.lon.toFixed(5) : ""],
+    ["Heard", ago(data.now - v.heard) + " ago, " + v.messages + " messages"],
+  ].filter((r) => r[1]);
+  const dl = el("dl", {}, rows.flatMap(([k, val]) => [el("dt", { textContent: k }), el("dd", { textContent: val })]));
+  const link = el("a", { href: "https://www.marinetraffic.com/en/ais/details/ships/mmsi:" + v.mmsi, target: "_blank", rel: "noopener", textContent: "Look up on MarineTraffic" });
+  return el("div", {}, [el("h3", { textContent: label(v) }), dl, link]);
+}
+
+function select(mmsi, pan) {
+  selected = mmsi;
+  document.querySelectorAll("#list li").forEach((li) => li.classList.toggle("sel", li.dataset.mmsi === String(mmsi)));
+  const m = markers.get(mmsi);
+  if (m) { if (pan) map.panTo(m.getLatLng()); m.openPopup(); }
+}
+
+function render() {
+  const now = data.now, q = document.getElementById("q").value.trim().toUpperCase(), recentOnly = document.getElementById("recent").checked;
+  const shown = data.vessels.filter((v) => (!recentOnly || now - v.heard < RECENT_S || v.beacon) &&
+    (!q || [label(v), String(v.mmsi), v.destination || "", v.callsign || "", v.kind || ""].some((s) => s.toUpperCase().includes(q))));
+  shown.sort((a, b) => (b.beacon ? 1 : 0) - (a.beacon ? 1 : 0) || b.heard - a.heard);
+  const recent = data.vessels.filter((v) => now - v.heard < RECENT_S).length;
+  document.getElementById("title").textContent = data.station ? "AIS · " + data.station : "AIS";
+  document.getElementById("summary").replaceChildren(el("b", { textContent: recent }), " heard in 10 min · ", el("b", { textContent: data.vessels.length }), " known · ", el("b", { textContent: data.messages }), " messages");
+
+  const beacons = data.vessels.filter((v) => v.beacon && now - v.heard < 1800);
+  const alert = document.getElementById("alert");
+  alert.classList.toggle("on", beacons.length > 0);
+  alert.textContent = beacons.map((b) => `${b.beacon} active: MMSI ${b.mmsi}` + (b.lat != null ? ` at ${b.lat.toFixed(5)}, ${b.lon.toFixed(5)}` : "")).join(" · ");
+
+  const list = document.getElementById("list");
+  list.replaceChildren(...(shown.length ? shown.map((v) => {
+    const what = [v.kind, v.destination ? "to " + v.destination : "", v.status === 5 ? "moored" : v.status === 1 ? "at anchor" : ""].filter(Boolean).join(" · ") || (v.name ? "MMSI " + v.mmsi : "name not heard yet");
+    const speed = v.sog != null && v.sog >= 0.5 ? v.sog.toFixed(1) + " kn" : v.lat != null ? "still" : "no position";
+    const li = el("li", { className: [now - v.heard >= RECENT_S ? "stale" : "", v.beacon ? "beacon" : "", v.mmsi === selected ? "sel" : ""].join(" "), tabIndex: 0 }, [
+      el("span", { className: "swatch", style: `background:${css(cls(v))}` }),
+      el("div", {}, [el("div", { className: "name", textContent: label(v) }), el("div", { className: "what", textContent: what })]),
+      el("div", { className: "right" }, [el("b", { textContent: speed }), ago(now - v.heard)]),
+    ]);
+    li.dataset.mmsi = v.mmsi;
+    li.onclick = () => select(v.mmsi, true);
+    li.onkeydown = (e) => { if (e.key === "Enter") select(v.mmsi, true); };
+    return li;
+  }) : [el("li", { className: "empty", textContent: data.vessels.length ? "No vessels match." : "No vessels heard yet. Check that the AIS channels are opening." })]));
+
+  if (!map) return;
+  const keep = new Set();
+  for (const v of shown) {
+    if (v.lat == null) continue;
+    keep.add(v.mmsi);
+    let m = markers.get(v.mmsi);
+    if (!m) {
+      m = L.marker([v.lat, v.lon], { icon: icon(v), keyboard: false }).addTo(map);
+      m.on("click", () => select(v.mmsi, false));
+      markers.set(v.mmsi, m);
+    }
+    m.setLatLng([v.lat, v.lon]).setIcon(icon(v)).bindTooltip(el("span", { textContent: label(v) }), { direction: "top", offset: [0, -8] }).bindPopup(() => popup(v));
+    const pts = (v.track || []).map((p) => [p[0], p[1]]);
+    let t = tracks.get(v.mmsi);
+    if (pts.length > 1) {
+      if (!t) { t = L.polyline(pts, { color: css(cls(v)), weight: 2, opacity: 0.55, interactive: false }).addTo(map); tracks.set(v.mmsi, t); }
+      else t.setLatLngs(pts);
+    }
+  }
+  for (const [k, m] of markers) if (!keep.has(k)) { m.remove(); markers.delete(k); tracks.get(k)?.remove(); tracks.delete(k); }
+  if (!fitted && keep.size) {
+    map.fitBounds(L.latLngBounds([...keep].map((k) => markers.get(k).getLatLng())).pad(0.2), { maxZoom: 13 });
+    fitted = true;
+  }
+}
+
+async function load() {
+  try {
+    const r = await fetch("vessels.json", { cache: "no-store" });
+    if (r.ok) { data = await r.json(); render(); }
+  } catch (e) { document.getElementById("summary").textContent = "Can't reach the plugin. Is the recorder running?"; }
+}
+document.getElementById("q").oninput = render;
+document.getElementById("recent").onchange = render;
+load();
+setInterval(load, 5000);
+</script>
+</body>
+</html>
