@@ -11,7 +11,7 @@
 pub const BAUD: f64 = 9600.0;
 /// Timing phases tried, a bit apart.
 const PHASES: usize = 8;
-/// The low-pass ahead of the slicer, Hz (6 kHz decoded the most on the Cathlamet captures).
+/// The low-pass ahead of the slicer, Hz (6 kHz decoded the most on the lower Columbia captures).
 const CUTOFF_HZ: f64 = 6000.0;
 /// Its length, taps.
 const TAPS: usize = 41;
@@ -215,7 +215,7 @@ fn frame(body: &[u8]) -> Option<Vec<u8>> {
 
 /// A fixed frame reads like a real message too: with up to two bits flipped in up to 40 tries, a
 /// 16-bit CRC passes by chance now and then, so its text must be text a vessel would send (a
-/// chance pass on the Cathlamet captures was a type 24 named "7R*CEM @ @H@@H@BX").
+/// chance pass on the lower Columbia captures was a type 24 named "7R*CEM @ @H@@H@BX").
 fn sane(payload: &[u8]) -> bool {
     let Some(m) = crate::message::parse(payload) else { return false };
     let ok = |t: &str| t.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || " .,-/&'()#+:".contains(c));
@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn a_fix_must_read_like_a_message() {
-        // A chance CRC pass in the Cathlamet captures, and a real type 24 heard there.
+        // A chance CRC pass in the lower Columbia captures, and a real type 24 heard there.
         assert!(!sane(&crate::nmea::unarmor("HEO@qK3M:`<Dn0200P00P09P000", 2).unwrap()));
         assert!(sane(&crate::nmea::unarmor("15NWjwPP1Bo;=5DJJ1ki<ww82@E:", 0).unwrap()));
     }

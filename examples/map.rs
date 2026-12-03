@@ -27,7 +27,7 @@ fn main() {
             }
         }
     }
-    let at = serve(&addr, Arc::new(Mutex::new(fleet)), Arc::new(Mutex::new(Station { name: "Cathlamet".into(), messages: n }))).unwrap();
+    let at = serve(&addr, Arc::new(Mutex::new(fleet)), Arc::new(Mutex::new(Station { name: "Lower Columbia".into(), messages: n }))).unwrap();
     eprintln!("{n} messages; the map is at http://{at}/");
     loop {
         std::thread::park();

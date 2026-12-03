@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn a_position_report() {
-        // Heard at Cathlamet: OSCAR B under way at 8.2 knots.
+        // Heard on the lower Columbia: OSCAR B under way at 8.2 knots.
         let m = parse(&unarmor("15NWjwPP1Bo;=5DJJ1ki<ww82@E:", 0).unwrap()).unwrap();
         assert_eq!((m.msg_type, m.mmsi, m.status, m.sog), (1, 367_653_630, Some(0), Some(8.2)));
         assert!((m.lat.unwrap() - 46.149_038).abs() < 1e-5 && (m.lon.unwrap() + 123.381_477).abs() < 1e-5, "{m:?}");

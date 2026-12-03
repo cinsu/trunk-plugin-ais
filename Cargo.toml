@@ -1,7 +1,7 @@
 [package]
 # The plugin's id: it names the executable, the release files and the plugin's entry in the registry.
 name = "trunk-plugin-ais"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "Decodes AIS ship reports from the two marine AIS channels: vessels, NMEA out over UDP, and rescue-beacon alerts."
 license = "MIT"

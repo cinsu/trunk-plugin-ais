@@ -1,4 +1,4 @@
-//! The decoder against five minutes of the AIS channels heard at Cathlamet, WA (Dec 2, 2026):
+//! The decoder against five minutes of the AIS channels heard on the lower Columbia River (Dec 2, 2026):
 //! 223 tap files from Trunk Recorder Pro 0.6.2's `fm.discriminator` tap.
 
 use std::collections::{HashMap, HashSet};
@@ -26,7 +26,7 @@ fn decoded() -> (usize, Vec<Vec<u8>>) {
 }
 
 #[test]
-fn the_cathlamet_captures() {
+fn the_lower_columbia_captures() {
     let (files, msgs) = decoded();
     assert_eq!(files, 223);
     // The Python prototype found 105 different messages in these (99, and 6 more by fixing weak bits).
@@ -39,7 +39,7 @@ fn the_cathlamet_captures() {
     assert_eq!((orient.callsign.as_str(), orient.destination.as_str()), ("9V9691", "USKAM"));
     let vessels: HashSet<u32> = parsed.iter().map(|m| m.mmsi).collect();
     assert!(vessels.len() >= 14, "{} vessels", vessels.len());
-    // Every position is on the lower Columbia, near Cathlamet.
+    // Every position is on the lower Columbia.
     for m in parsed.iter().filter(|m| m.lat.is_some()) {
         let (lat, lon) = (m.lat.unwrap(), m.lon.unwrap());
         assert!((46.0..46.4).contains(&lat) && (-124.0..-123.2).contains(&lon), "{m:?}");
@@ -49,7 +49,7 @@ fn the_cathlamet_captures() {
 /// The whole plugin, fed the captures as the recorder sends a tap: chunks of a tenth of a second,
 /// each file a stream on a call.
 #[test]
-fn the_plugin_on_the_cathlamet_captures() {
+fn the_plugin_on_the_lower_columbia_captures() {
     use trunk_recorder_plugin::{HostMessage, Tap, TapChunk, TapData, VoiceMode, testing};
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/captures");
     let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "wav")).collect();

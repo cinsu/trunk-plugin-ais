@@ -94,7 +94,7 @@ pub fn read_wav(path: &std::path::Path) -> std::io::Result<(u32, Vec<i16>)> {
             }
             rate = u32::from_le_bytes([body[4], body[5], body[6], body[7]]);
         } else if id == b"data" {
-            data = Some(body.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect());
+            data = Some(body.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c)).collect());
         }
         i += 8 + len + (len & 1);
     }
