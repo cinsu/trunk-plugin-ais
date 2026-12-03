@@ -10,8 +10,8 @@ extra radio or program: a conventional system with the two channels is enough.
 ## Status
 
 Work in progress, shared early. It isn't in Trunk Recorder Pro's plugin store yet: install a
-release with **Install from GitHub…** (below). Tested on the lower Columbia River at Cathlamet, WA,
-with Trunk Recorder Pro 0.6.2 on macOS. Settings may still change before it's listed.
+release with **Install from GitHub…** (below). Tested on the lower Columbia River with Trunk
+Recorder Pro 0.6.2 on macOS. Settings may still change before it's listed.
 
 ## What it does
 
@@ -69,7 +69,7 @@ through NRZI, HDLC (flags, bit stuffing) and the CRC-16; a frame from any phase 
 real AIS message type is kept. A frame between flags that fails is tried again with its one or two
 least certain bits flipped, and kept only if it then checks and its text reads like a vessel's.
 
-On five minutes heard at Cathlamet, WA (`tests/captures`, 223 tap files) it finds 105 different
+On five minutes heard on the lower Columbia River (`tests/captures`, 223 tap files) it finds 105 different
 messages from 14 vessels, out to about 35 km downriver.
 
 ## Installing
@@ -89,7 +89,7 @@ Then **Plugins → Add from a file…** and choose `target/release/trunk-plugin-
 **Reinstall** on its card runs the new build.
 
 ```sh
-cargo test                                            # unit tests and the Cathlamet captures
+cargo test                                            # unit tests and the lower Columbia captures
 cargo run --release --example decode -- <tap files>   # decode saved fm.discriminator taps
 cargo run --release --example map -- 127.0.0.1:8099 <tap files>   # the map, from saved taps
 ```

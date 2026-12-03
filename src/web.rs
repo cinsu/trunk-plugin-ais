@@ -99,7 +99,7 @@ mod tests {
         let fleet = Arc::new(Mutex::new(Fleet::default()));
         let m = crate::message::parse(&crate::nmea::unarmor("15NWjwPP1Bo;=5DJJ1ki<ww82@E:", 0).unwrap()).unwrap();
         fleet.lock().unwrap().learn(&m, 100.0);
-        let station = Arc::new(Mutex::new(Station { name: "Cathlamet".into(), messages: 7 }));
+        let station = Arc::new(Mutex::new(Station { name: "Lower Columbia".into(), messages: 7 }));
         let addr = serve("127.0.0.1:0", fleet, station).unwrap();
         let (status, page) = get(addr, "/");
         assert_eq!(status, "HTTP/1.1 200 OK");
@@ -109,7 +109,7 @@ mod tests {
         let (status, body) = get(addr, "/vessels.json?t=1");
         assert_eq!(status, "HTTP/1.1 200 OK");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
-        assert_eq!((v["station"].as_str(), v["messages"].as_u64()), (Some("Cathlamet"), Some(7)));
+        assert_eq!((v["station"].as_str(), v["messages"].as_u64()), (Some("Lower Columbia"), Some(7)));
         assert_eq!(v["vessels"][0]["mmsi"], 367_653_630);
         assert_eq!(get(addr, "/nope").0, "HTTP/1.1 404 Not Found");
     }

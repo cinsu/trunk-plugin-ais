@@ -51,7 +51,7 @@ pub struct Config {
     pub map: String,
     /// Station name
     ///
-    /// Shown at the top of the map ("Cathlamet").
+    /// Shown at the top of the map ("Lower Columbia").
     pub station: String,
     /// Send NMEA to
     ///
@@ -434,7 +434,7 @@ mod tests {
             .collect()
     }
 
-    /// gpsd's type 5 (EVER DIADEM) and a Cathlamet type 1 (OSCAR B).
+    /// gpsd's type 5 (EVER DIADEM) and a lower Columbia type 1 (OSCAR B).
     fn type5() -> Vec<u8> {
         unarmor("55?MbV02;H;s<HtKR20EHE:0@T4@Dn2222222216L961O5Gf0NSQEp6ClRp888888888880", 2).unwrap()
     }
@@ -544,7 +544,7 @@ mod tests {
     fn the_map_shows_the_vessels_and_they_are_kept_for_next_time() {
         use std::io::{Read, Write};
         let dir = testing::temp_dir("ais-map");
-        let hello = testing::hello(&dir, json!({ "map": "127.0.0.1:0", "station": "Cathlamet" }));
+        let hello = testing::hello(&dir, json!({ "map": "127.0.0.1:0", "station": "Lower Columbia" }));
         let mut msgs = vec![HostMessage::Hello(hello)];
         msgs.extend(chunks(&modulate(&type1(), 22_050.0), 161_975_000.0, 4, Some(21)));
         let out = testing::run::<AisPlugin>(msgs);
@@ -555,7 +555,7 @@ mod tests {
         let mut body = String::new();
         c.read_to_string(&mut body).unwrap();
         let v: serde_json::Value = serde_json::from_str(body.split_once("\r\n\r\n").unwrap().1).unwrap();
-        assert_eq!((v["station"].as_str(), v["vessels"][0]["mmsi"].as_u64()), (Some("Cathlamet"), Some(367_653_630)));
+        assert_eq!((v["station"].as_str(), v["vessels"][0]["mmsi"].as_u64()), (Some("Lower Columbia"), Some(367_653_630)));
         // Saved when it stopped, and read back when it starts again.
         let saved = std::fs::read_to_string(dir.join("data/vessels.json")).unwrap();
         assert!(saved.contains("367653630"), "{saved}");
