@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.2]
+
+- Builds with Rust 1.100's lints (the test helper reads WAV samples with `as_chunks`). No change
+  to what the plugin does.
+- The README, tests and examples say "lower Columbia River" for where the captures were heard.
+
 ## [0.1.1]
 
 The first public release. Not in the plugin store yet: install it with **Install from GitHub…**
