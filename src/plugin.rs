@@ -46,8 +46,8 @@ const METRICS_EVERY: Duration = Duration::from_secs(10);
 pub struct Config {
     /// Map address
     ///
-    /// Where the vessel map is served, `host:port`: open `http://<it>/` in a browser. `127.0.0.1:8099`
-    /// is this computer only; `0.0.0.0:8099` lets others on the network see it. Empty: no map.
+    /// Where the vessel map is served, as host:port; open http://host:port/ in a browser. 127.0.0.1:8099
+    /// is this computer only; 0.0.0.0:8099 lets other devices on the network see it. Empty: no map.
     pub map: String,
     /// Station name
     ///
@@ -55,8 +55,9 @@ pub struct Config {
     pub station: String,
     /// Send NMEA to
     ///
-    /// Each message as `!AIVDM` sentences over UDP, to every `host:port` here, one a line: OpenCPN,
-    /// AIS-catcher, or a station feed for MarineTraffic, AISHub or VesselFinder. Empty: nowhere.
+    /// Each message as NMEA (!AIVDM sentences) over UDP, to every host:port here, one a line; a line
+    /// starting with # is a note. MarineTraffic, for one, gives listener.marinetraffic.com and a port
+    /// for your station. Also OpenCPN, AIS-catcher, AISHub or VesselFinder. Empty: nowhere.
     #[schemars(extend("x-multiline" = true))]
     pub udp: String,
     /// Keep position reports with calls

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.3]
+
+The first version for Trunk Recorder Pro's plugin store. Needs Trunk Recorder Pro 0.6.0 or later.
+
+- The settings' help reads as plain text in the recorder (no backticks), and **Send NMEA to** says
+  what MarineTraffic gives you to put there.
+- README: installing from the store, and sharing with MarineTraffic and other AIS networks.
+- With 0.1.2's changes, which weren't released on their own.
+
 ## [0.1.2]
 
 - Builds with Rust 1.100's lints (the test helper reads WAV samples with `as_chunks`). No change

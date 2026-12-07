@@ -9,9 +9,9 @@ extra radio or program: a conventional system with the two channels is enough.
 
 ## Status
 
-Work in progress, shared early. It isn't in Trunk Recorder Pro's plugin store yet: install a
-release with **Install from GitHub…** (below). Tested on the lower Columbia River with Trunk
-Recorder Pro 0.6.2 on macOS. Settings may still change before it's listed.
+Tested on the lower Columbia River with Trunk Recorder Pro 0.6.2 on macOS. Reports from other
+waters and radios are welcome as issues, with a few minutes of saved taps if you can (see
+[Building](#building)).
 
 ## What it does
 
@@ -52,6 +52,26 @@ AIS bursts are short (about 27 ms), so the channels need settings an ordinary vo
 
 One RTL-SDR centred near 162.25 MHz covers both AIS channels and NOAA Weather Radio (162.400–162.550).
 
+## Sharing with MarineTraffic and other AIS networks
+
+AIS networks take NMEA over UDP from a station they've registered:
+
+1. Register a station with the network. MarineTraffic: **My Account → My stations → Add Receiving
+   Station**; it gives a destination address (`listener.marinetraffic.com`) and a port of your own,
+   shown under **My stations**.
+2. Put `host:port` on a line of its own in **Send NMEA to**, with a `#` note above it if you like:
+
+   ```
+   # MarineTraffic
+   listener.marinetraffic.com:12345
+   ```
+3. The plugin's card shows each destination as up once messages go to it. UDP can't confirm they
+   arrived: the network's station page shows what it received, which can take a while for a new
+   station.
+
+AISHub, VesselFinder and others work the same way, each with the address and port it gives you. A
+station that stops sending shows as offline, so share from a recorder that stays on.
+
 ## Settings
 
 | Setting | Key | Default | |
@@ -74,10 +94,10 @@ messages from 14 vessels, out to about 35 km downriver.
 
 ## Installing
 
-In Trunk Recorder Pro (0.6.0 or later), open **Plugins**, press **Install from GitHub…** and give
-`https://github.com/cinsu/trunk-plugin-ais`. The release's files are checked against its `SHA256SUMS`;
-as it isn't in the plugin store, the recorder marks it **Not reviewed**. Then set up the channels
-(above) and turn it on for the AIS system only.
+In Trunk Recorder Pro (0.6.0 or later), open **Plugins** and install **AIS** from the store. Before
+it's listed there, **Install from GitHub…** with `https://github.com/cinsu/trunk-plugin-ais` installs
+the latest release (checked against its `SHA256SUMS`, and marked **Not reviewed**). Then set up the
+channels (above) and turn it on for the AIS system only.
 
 ## Building
 
