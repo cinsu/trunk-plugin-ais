@@ -75,9 +75,14 @@ impl Fleet {
         if let Some(t) = m.ship_type {
             v.ship_type = Some(t);
         }
-        v.beacon = message::beacon(m.mmsi).or((m.status == Some(14)).then_some("AIS-SART")).map(String::from).or(v.beacon.take());
+        let heard = message::beacon_heard(m);
+        // Only an active beacon is one; a test is listed as one.
+        if let Some((kind, false)) = heard {
+            v.beacon = Some(kind.to_string());
+        }
         v.kind = match (&v.beacon, m.msg_type, v.ship_type) {
             (Some(b), _, _) => b.clone(),
+            (None, _, _) if heard.is_some() => format!("{} (test)", heard.unwrap().0),
             (None, 4, _) => "base station".into(),
             (None, 21, _) => "aid to navigation".into(),
             (None, _, Some(t)) => message::ship_type_name(t).into(),
@@ -108,6 +113,17 @@ impl Fleet {
         self.vessels.values().filter(|v| now - v.heard < secs).count()
     }
 
+    /// The vessel heard within `secs` farthest from (`lat`, `lon`) with a position: km and its name
+    /// (or MMSI).
+    pub fn farthest(&self, now: f64, secs: f64, lat: f64, lon: f64) -> Option<(f64, String)> {
+        self.vessels
+            .values()
+            .filter(|v| now - v.heard < secs)
+            .filter_map(|v| Some((km_between(lat, lon, v.lat?, v.lon?), v)))
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(km, v)| (km, if v.name.is_empty() { v.mmsi.to_string() } else { v.name.clone() }))
+    }
+
     /// Forget vessels not heard for `secs`.
     pub fn prune(&mut self, now: f64, secs: f64) {
         self.vessels.retain(|_, v| now - v.heard < secs);
@@ -131,6 +147,15 @@ impl Fleet {
         std::fs::write(&tmp, serde_json::to_vec(&self.list()).map_err(std::io::Error::other)?)?;
         std::fs::rename(tmp, path)
     }
+}
+
+/// Great-circle distance in km.
+pub fn km_between(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
+    let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
+    let dp = p2 - p1;
+    let dl = (lon2 - lon1).to_radians();
+    let a = (dp / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dl / 2.0).sin().powi(2);
+    6371.0 * 2.0 * a.sqrt().asin()
 }
 
 #[cfg(test)]

@@ -155,6 +155,15 @@ pub fn beacon(mmsi: u32) -> Option<&'static str> {
     }
 }
 
+/// A rescue beacon heard: what kind, and whether it's a test. An AIS-SART, man-overboard beacon or
+/// EPIRB-AIS being tested sends status 15 and "SART TEST" (ITU-R M.1371, Annex 9); active, status
+/// 14 and "SART ACTIVE". A ship reporting status 14 counts as an active AIS-SART.
+pub fn beacon_heard(m: &Message) -> Option<(&'static str, bool)> {
+    let kind = beacon(m.mmsi).or((m.status == Some(14)).then_some("AIS-SART"))?;
+    let test = m.status != Some(14) && (m.status == Some(15) || (m.msg_type == 14 && m.text.to_uppercase().contains("TEST")));
+    Some((kind, test))
+}
+
 /// A ship type code in words (ITU-R M.1371 table 53), broad classes only.
 pub fn ship_type_name(t: u8) -> &'static str {
     match t {

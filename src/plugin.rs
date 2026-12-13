@@ -1,8 +1,7 @@
 //! The plugin: discriminator tap chunks from the AIS channels in; vessels, products of the call,
-//! NMEA over UDP and beacon alerts out.
+//! NMEA to the networks and programs it shares with, a result for each call, and beacon alerts out.
 
 use std::collections::{HashMap, HashSet};
-use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -10,10 +9,13 @@ use std::time::{Duration, Instant};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use trunk_recorder_plugin::{Endpoint, EndpointState, Host, Manifest, Metrics, NoConfig, Plugin, Product, ProductData, Setup, State, Tap, TapChunk, TapData};
+use trunk_recorder_plugin::{
+    ConcludedCall, Host, Manifest, Metrics, NoConfig, Outcome, Plugin, Product, ProductData, Setup, State, Tap, TapChunk, TapData, Topic,
+};
 
 use crate::fleet::{Fleet, Vessel};
 use crate::message::{self, Message};
+use crate::share::{self, Share, Sharing};
 use crate::web::{self, Station};
 use crate::{demod, nmea};
 
@@ -37,6 +39,8 @@ const FORGET_S: f64 = 7.0 * 86400.0;
 const SAVE_EVERY: Duration = Duration::from_secs(60);
 /// A beacon's notice stays this long after it was last heard.
 const BEACON_FOR: Duration = Duration::from_secs(1800);
+/// What's known of a call is kept this long for its result, after it was last heard.
+const CALL_FOR: Duration = Duration::from_secs(900);
 /// Metrics are sent at most this often.
 const METRICS_EVERY: Duration = Duration::from_secs(10);
 
@@ -53,13 +57,35 @@ pub struct Config {
     ///
     /// Shown at the top of the map ("Lower Columbia").
     pub station: String,
-    /// Send NMEA to
+    /// Station latitude
     ///
-    /// Each message as NMEA (!AIVDM sentences) over UDP, to every host:port here, one a line; a line
-    /// starting with # is a note. MarineTraffic, for one, gives listener.marinetraffic.com and a port
-    /// for your station. Also OpenCPN, AIS-catcher, AISHub or VesselFinder. Empty: nowhere.
+    /// Where the antenna is, in decimal degrees (46.2012). With the longitude, the map marks it and
+    /// the card shows how far the farthest vessel heard is. Empty: not shown.
+    pub latitude: Option<f64>,
+    /// Station longitude
+    ///
+    /// Decimal degrees, negative west of Greenwich (-123.3856).
+    pub longitude: Option<f64>,
+    /// Share with
+    ///
+    /// AIS networks that take your station's data. Pick the network and give the port it gave your
+    /// station; the plugin knows the network's address. MarineTraffic shows your port under My
+    /// stations.
+    pub share: Vec<Share>,
+    /// Other destinations
+    ///
+    /// Anything else that takes NMEA (!AIVDM sentences) over UDP, as host:port, one a line; a line
+    /// starting with # is a note. OpenCPN on this computer: 127.0.0.1:10110. Empty: nowhere else.
     #[schemars(extend("x-multiline" = true))]
     pub udp: String,
+    /// Rescue beacon alerts
+    ///
+    /// Off: rescue beacons (AIS-SART, man-overboard beacon, EPIRB-AIS) are listed on the map and kept
+    /// with their call like any message, and that's all. On: an active one also puts a warning on
+    /// this card and a red banner on the map, until 30 minutes after it was last heard. Test
+    /// transmissions never do. This is a convenience, not a distress alerting system: don't rely on
+    /// it for search and rescue.
+    pub beacon_alerts: bool,
     /// Keep position reports with calls
     ///
     /// Off: only what a vessel says about itself (name, call sign, destination), safety messages and
@@ -70,7 +96,16 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { map: "127.0.0.1:8099".into(), station: String::new(), udp: String::new(), positions: false }
+        Config {
+            map: "127.0.0.1:8099".into(),
+            station: String::new(),
+            latitude: None,
+            longitude: None,
+            share: Vec::new(),
+            udp: String::new(),
+            beacon_alerts: false,
+            positions: false,
+        }
     }
 }
 
@@ -86,20 +121,31 @@ struct Stream {
     call_id: Option<u32>,
     /// Decoded before the call was named: (when, product data).
     held: Vec<(f64, ProductData)>,
+    /// Messages decoded, and the first error sending them, not yet counted to a call.
+    tally: Tally,
     touched: Instant,
 }
 
-struct Target {
-    name: String,
-    addr: SocketAddr,
-    sent: u64,
-    last_ok: Option<f64>,
-    error: String,
+/// What a call's messages came to, for its result.
+#[derive(Clone, Debug, Default)]
+struct Tally {
+    messages: u64,
+    error: Option<String>,
+}
+
+impl Tally {
+    fn add(&mut self, other: Tally) {
+        self.messages += other.messages;
+        if self.error.is_none() {
+            self.error = other.error;
+        }
+    }
 }
 
 pub struct AisPlugin {
     host: Host,
     positions: bool,
+    beacon_alerts: bool,
     streams: HashMap<u64, Stream>,
     fleet: Arc<Mutex<Fleet>>,
     station: Arc<Mutex<Station>>,
@@ -107,27 +153,15 @@ pub struct AisPlugin {
     saved_to: PathBuf,
     last_save: Instant,
     map_url: Option<String>,
-    socket: Option<UdpSocket>,
-    targets: Vec<Target>,
+    station_at: Option<(f64, f64)>,
+    sharing: Sharing,
+    /// Each call's messages so far, by call id, for its result when it concludes.
+    calls: HashMap<u32, (Tally, Instant)>,
     /// Ties the parts of a split message together (0–9).
     seq: u8,
     messages: u64,
     beacons: HashMap<u32, Instant>,
     last_metrics: Option<Instant>,
-}
-
-/// `host:port` lines, resolved.
-fn targets(text: &str) -> Result<Vec<Target>, String> {
-    let mut out = Vec::new();
-    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        let addr = line
-            .to_socket_addrs()
-            .map_err(|e| format!("Send NMEA to: {line:?} isn't a host:port it can send to ({e})"))?
-            .next()
-            .ok_or_else(|| format!("Send NMEA to: {line:?} has no address"))?;
-        out.push(Target { name: line.to_string(), addr, sent: 0, last_ok: None, error: String::new() });
-    }
-    Ok(out)
 }
 
 fn now_s() -> f64 {
@@ -139,27 +173,26 @@ impl Plugin for AisPlugin {
     type SystemConfig = NoConfig;
 
     fn manifest() -> Manifest {
-        Manifest { name: "AIS".into(), subscribe: vec![Tap::FmDiscriminator.topic()], ..trunk_recorder_plugin::manifest!() }
+        Manifest { name: "AIS".into(), subscribe: vec![Tap::FmDiscriminator.topic(), Topic::CallConcluded], ..trunk_recorder_plugin::manifest!() }
     }
 
     fn start(host: Host, setup: Setup<Config, NoConfig>) -> Result<Self, String> {
-        let targets = targets(&setup.config.udp)?;
-        let socket = if targets.is_empty() {
-            None
-        } else {
-            let any: SocketAddr = if targets.iter().all(|t| t.addr.is_ipv4()) { ([0, 0, 0, 0], 0).into() } else { ([0u16; 8], 0).into() };
-            let s = UdpSocket::bind(any).map_err(|e| format!("can't open a UDP socket ({e})"))?;
-            s.set_nonblocking(true).map_err(|e| e.to_string())?;
-            Some(s)
-        };
-        if !targets.is_empty() {
-            host.info(format!("sending NMEA to {}", targets.iter().map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ")));
+        let dests = share::destinations(&setup.config.share, &setup.config.udp)?;
+        if !dests.is_empty() {
+            host.info(format!("sending NMEA to {}", dests.iter().map(|d| d.name.as_str()).collect::<Vec<_>>().join(", ")));
         }
+        let sharing = Sharing::new(dests)?;
+        let station_at = match (setup.config.latitude, setup.config.longitude) {
+            (Some(lat), Some(lon)) if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) => Some((lat, lon)),
+            (None, None) => None,
+            _ => return Err("Station latitude and longitude: give both, in decimal degrees (46.2012, -123.3856)".into()),
+        };
         let saved_to = setup.data_dir.join("vessels.json");
         let mut f = Fleet::load(&saved_to);
         f.prune(now_s(), FORGET_S);
         let fleet = Arc::new(Mutex::new(f));
-        let station = Arc::new(Mutex::new(Station { name: setup.config.station.trim().to_string(), messages: 0 }));
+        let station =
+            Arc::new(Mutex::new(Station { name: setup.config.station.trim().to_string(), messages: 0, at: station_at, alerts: setup.config.beacon_alerts }));
         let map = setup.config.map.trim();
         let map_url = if map.is_empty() {
             None
@@ -172,14 +205,16 @@ impl Plugin for AisPlugin {
         Ok(AisPlugin {
             host,
             positions: setup.config.positions,
+            beacon_alerts: setup.config.beacon_alerts,
             streams: HashMap::new(),
             fleet,
             station,
             saved_to,
             last_save: Instant::now(),
             map_url,
-            socket,
-            targets,
+            station_at,
+            sharing,
+            calls: HashMap::new(),
             seq: 0,
             messages: 0,
             beacons: HashMap::new(),
@@ -204,6 +239,7 @@ impl Plugin for AisPlugin {
             seen: HashSet::new(),
             call_id: None,
             held: Vec::new(),
+            tally: Tally::default(),
             touched: Instant::now(),
         });
         s.touched = Instant::now();
@@ -227,13 +263,23 @@ impl Plugin for AisPlugin {
         let (freq_hz, short_name) = (s.freq_hz, s.short_name.clone());
         let any = !found.is_empty();
         for payload in found {
-            if let Some(data) = self.heard(&payload, freq_hz) {
-                let s = self.streams.get_mut(&chunk.stream).expect("the stream decoded");
+            let Some((data, sent)) = self.heard(&payload, freq_hz) else { continue };
+            let s = self.streams.get_mut(&chunk.stream).expect("the stream decoded");
+            s.tally.messages += 1;
+            if let Err(e) = sent {
+                s.tally.error.get_or_insert(e);
+            }
+            if let Some(data) = data {
                 s.held.push((chunk.time, data));
             }
         }
         let s = self.streams.get_mut(&chunk.stream).expect("the stream decoded");
         if let Some(id) = s.call_id {
+            let t = std::mem::take(&mut s.tally);
+            let e = self.calls.entry(id).or_insert_with(|| (Tally::default(), Instant::now()));
+            e.0.add(t);
+            e.1 = Instant::now();
+            let s = self.streams.get_mut(&chunk.stream).expect("the stream decoded");
             for (time, data) in s.held.drain(..) {
                 self.host.product(Product::live(id, time, data));
             }
@@ -249,6 +295,25 @@ impl Plugin for AisPlugin {
         self.send_metrics(any);
     }
 
+    fn call_concluded(&mut self, call: ConcludedCall) {
+        self.calls.retain(|_, (_, at)| at.elapsed() < CALL_FOR);
+        let rec = &call.call;
+        if !AIS_HZ.iter().any(|f| (rec.freq as f64 - f).abs() <= AIS_TOLERANCE_HZ) {
+            self.host.call_result(&call.path, Outcome::Skipped, "not an AIS channel", "");
+            return;
+        }
+        let tally = self.calls.remove(&(rec.call_num as u32)).map(|(t, _)| t).unwrap_or_default();
+        let (outcome, why) = match (tally.messages, tally.error) {
+            (0, _) => (Outcome::Skipped, "nothing decoded"),
+            (_, Some(e)) => {
+                self.host.warn(format!("call {}: {} messages, not all sent ({e})", call.path, tally.messages));
+                (Outcome::Failed, "not sent everywhere")
+            }
+            (_, None) => (Outcome::Ok, ""),
+        };
+        self.host.call_result(&call.path, outcome, why, "");
+    }
+
     fn shutdown(&mut self, _grace: Duration) {
         self.save();
     }
@@ -257,47 +322,47 @@ impl Plugin for AisPlugin {
 impl AisPlugin {
     /// A message heard: the vessel learns of it, it goes out as NMEA, a beacon is told, and what's
     /// worth keeping with the call is returned.
-    fn heard(&mut self, payload: &[u8], freq_hz: f64) -> Option<ProductData> {
+    /// A message decoded: `None` if it isn't one; else the product to keep with the call, if any,
+    /// and whether it went to every destination.
+    fn heard(&mut self, payload: &[u8], freq_hz: f64) -> Option<(Option<ProductData>, Result<(), String>)> {
         let m = message::parse(payload)?;
         self.messages += 1;
         let sentences = nmea::sentences(payload, nmea::channel(freq_hz), self.seq);
         if sentences.len() > 1 {
             self.seq = (self.seq + 1) % 10;
         }
-        self.send_nmea(&sentences);
+        let sent = self.send_nmea(&sentences);
         self.station.lock().unwrap_or_else(|e| e.into_inner()).messages = self.messages;
         let v = self.fleet.lock().unwrap_or_else(|e| e.into_inner()).learn(&m, now_s()).clone();
 
-        let beacon = message::beacon(m.mmsi).or((m.status == Some(14)).then_some("AIS-SART"));
-        if let Some(kind) = beacon {
+        let heard = message::beacon_heard(&m);
+        if let Some((kind, test)) = heard {
             let at = match (m.lat, m.lon) {
                 (Some(lat), Some(lon)) => format!(" at {lat:.5}, {lon:.5}"),
                 _ => String::new(),
             };
-            let text = format!("{kind} active: MMSI {}{at}", m.mmsi);
-            if self.beacons.insert(m.mmsi, Instant::now()).is_none() {
-                self.host.warn(text.clone());
+            let text = format!("{kind} {}: MMSI {}{at}", if test { "test" } else { "active" }, m.mmsi);
+            let first = self.beacons.insert(m.mmsi, Instant::now()).is_none();
+            if self.beacon_alerts && !test {
+                if first {
+                    self.host.warn(text.clone());
+                }
+                self.host.notice(format!("beacon-{}", m.mmsi), State::Warning, text);
+            } else if first {
+                self.host.info(text);
             }
-            self.host.notice(format!("beacon-{}", m.mmsi), State::Warning, text);
         }
-        let keep = beacon.is_some() || matches!(m.msg_type, 5 | 12 | 14 | 19 | 24) || (self.positions && m.lat.is_some());
-        keep.then(|| product(&m, &v, beacon, &sentences))
+        let keep = heard.is_some() || matches!(m.msg_type, 5 | 12 | 14 | 19 | 24) || (self.positions && m.lat.is_some());
+        Some((keep.then(|| product(&m, &v, heard, &sentences)), sent))
     }
 
-    fn send_nmea(&mut self, sentences: &[String]) {
-        let Some(socket) = &self.socket else { return };
+    fn send_nmea(&mut self, sentences: &[String]) -> Result<(), String> {
+        if self.sharing.is_empty() {
+            return Ok(());
+        }
         let mut text = sentences.join("\r\n");
         text.push_str("\r\n");
-        for t in &mut self.targets {
-            match socket.send_to(text.as_bytes(), t.addr) {
-                Ok(_) => {
-                    t.sent += 1;
-                    t.last_ok = Some(now_s());
-                    t.error.clear();
-                }
-                Err(e) => t.error = e.to_string(),
-            }
-        }
+        self.sharing.send(text.as_bytes())
     }
 
     fn expire_beacons(&mut self) {
@@ -316,33 +381,21 @@ impl AisPlugin {
         if self.last_save.elapsed() >= SAVE_EVERY {
             self.save();
         }
-        let (recent, known) = {
+        let (recent, known, farthest) = {
             let f = self.fleet.lock().unwrap_or_else(|e| e.into_inner());
-            (f.recent(now_s(), RECENT_S), f.vessels.len())
+            let far = self.station_at.and_then(|(lat, lon)| f.farthest(now_s(), RECENT_S, lat, lon));
+            (f.recent(now_s(), RECENT_S), f.vessels.len(), far)
         };
-        let mut m = Metrics {
-            endpoints: self
-                .targets
-                .iter()
-                .map(|t| Endpoint {
-                    name: t.name.clone(),
-                    state: if !t.error.is_empty() {
-                        EndpointState::Down
-                    } else if t.sent > 0 {
-                        EndpointState::Up
-                    } else {
-                        EndpointState::Unknown
-                    },
-                    last_ok: t.last_ok,
-                    last_error: t.error.clone(),
-                    ..Default::default()
-                })
-                .collect(),
-            ..Default::default()
-        };
+        let (bytes, last_ok, last_error, last_error_text) = self.sharing.totals();
+        let shared = !self.sharing.is_empty();
+        let mut m =
+            Metrics { endpoints: self.sharing.endpoints(), bytes_sent: shared.then_some(bytes), last_ok, last_error, last_error_text, ..Default::default() };
         m.extra.insert("messages".into(), json!(self.messages));
         m.extra.insert("vessels heard, 10 min".into(), json!(recent));
         m.extra.insert("vessels known".into(), json!(known));
+        if let Some((km, name)) = farthest {
+            m.extra.insert("farthest, 10 min".into(), json!(format!("{km:.1} km ({:.1} nmi), {name}", km / 1.852)));
+        }
         if let Some(url) = &self.map_url {
             m.extra.insert("map".into(), json!(url));
         }
@@ -360,14 +413,14 @@ impl AisPlugin {
 }
 
 /// The `ais` product: the message's fields, the vessel as known, its sentences, and a line of text.
-fn product(m: &Message, v: &Vessel, beacon: Option<&str>, sentences: &[String]) -> ProductData {
+fn product(m: &Message, v: &Vessel, beacon: Option<(&str, bool)>, sentences: &[String]) -> ProductData {
     let who = if v.name.is_empty() { format!("MMSI {}", m.mmsi) } else { format!("{} (MMSI {})", v.name, m.mmsi) };
     let at = match (m.lat, m.lon) {
         (Some(lat), Some(lon)) => format!(" at {lat:.5}, {lon:.5}"),
         _ => String::new(),
     };
-    let text = if let Some(kind) = beacon {
-        format!("🆘 {kind} active: MMSI {}{at}", m.mmsi)
+    let text = if let Some((kind, test)) = beacon {
+        format!("{kind} {}: MMSI {}{at}", if test { "test" } else { "active" }, m.mmsi)
     } else if matches!(m.msg_type, 12 | 14) {
         format!("Safety message from {who}: {}", m.text)
     } else if matches!(m.msg_type, 5 | 19 | 24) {
@@ -401,7 +454,8 @@ mod tests {
     use super::*;
     use crate::nmea::unarmor;
     use crate::testing::modulate;
-    use trunk_recorder_plugin::{HostMessage, VoiceMode, testing};
+    use std::net::UdpSocket;
+    use trunk_recorder_plugin::{EndpointState, HostMessage, VoiceMode, testing};
 
     fn chunks(samples: &[f32], freq_hz: f64, stream: u64, call_id: Option<u32>) -> Vec<HostMessage> {
         let pcm: Vec<i16> = samples.iter().map(|v| (v * 16384.0) as i16).collect();
@@ -506,9 +560,8 @@ mod tests {
         assert_eq!(made.iter().map(|p| p.call_id).collect::<Vec<_>>(), vec![Some(77)]);
     }
 
-    #[test]
-    fn a_rescue_beacon_is_a_notice_and_a_product() {
-        // A type 1 from an AIS-SART: MMSI 970 123 456, status 14.
+    /// A type 1 from MMSI `mmsi` with navigational status `status`.
+    fn beacon_report(mmsi: u32, status: u32) -> Vec<u8> {
         let mut p = type1();
         let mut set = |start: usize, n: usize, value: u32| {
             for i in 0..n {
@@ -516,14 +569,33 @@ mod tests {
                 p[at / 8] = (p[at / 8] & !(1 << (7 - at % 8))) | (bit << (7 - at % 8));
             }
         };
-        set(8, 30, 970_123_456);
-        set(38, 4, 14);
-        let out = run(json!({}), chunks(&modulate(&p, 22_050.0), 161_975_000.0, 4, Some(5)));
-        let notices = out.notices();
+        set(8, 30, mmsi);
+        set(38, 4, status);
+        p
+    }
+
+    #[test]
+    fn a_rescue_beacon_alerts_only_when_asked() {
+        // An active AIS-SART: MMSI 970 123 456, status 14.
+        let heard = || chunks(&modulate(&beacon_report(970_123_456, 14), 22_050.0), 161_975_000.0, 4, Some(5));
+        let off = run(json!({}), heard());
+        assert!(off.notices().is_empty(), "off by default: {:?}", off.notices());
+        assert!(!off.logs().iter().any(|(l, _)| *l == trunk_recorder_plugin::Level::Warning), "{:?}", off.logs());
+        assert!(off.products()[0].text().starts_with("AIS-SART active: MMSI 970123456"), "{:?}", off.products());
+
+        let on = run(json!({ "beaconAlerts": true }), heard());
+        let notices = on.notices();
         let (state, text) = notices.get("beacon-970123456").expect("a notice");
         assert_eq!(*state, State::Warning);
         assert!(text.starts_with("AIS-SART active: MMSI 970123456 at 46.14904"), "{text}");
-        assert!(out.products()[0].text().starts_with("🆘 AIS-SART active"), "{:?}", out.products());
+    }
+
+    #[test]
+    fn a_beacon_being_tested_never_alerts() {
+        // The same AIS-SART in test mode: status 15.
+        let out = run(json!({ "beaconAlerts": true }), chunks(&modulate(&beacon_report(970_123_456, 15), 22_050.0), 161_975_000.0, 4, Some(5)));
+        assert!(out.notices().is_empty(), "{:?}", out.notices());
+        assert!(out.products()[0].text().starts_with("AIS-SART test: MMSI 970123456"), "{:?}", out.products());
     }
 
     #[test]
@@ -539,6 +611,60 @@ mod tests {
         let last = m.last().expect("metrics");
         assert_eq!(last.extra["messages"], 1);
         assert_eq!(last.endpoints[0].state, EndpointState::Up);
+        // The card's totals: what went, and when it last did.
+        assert_eq!(last.bytes_sent, Some(n as u64));
+        assert!(last.last_ok.is_some() && last.last_error.is_none());
+    }
+
+    /// A concluded call on `freq`, numbered `num`.
+    fn concluded(dir: &std::path::Path, num: u64, freq: u64) -> HostMessage {
+        let mut c = testing::call(dir, "ais", 0);
+        c.call.call_num = num;
+        c.call.freq = freq;
+        HostMessage::CallConcluded(c)
+    }
+
+    #[test]
+    fn every_call_gets_a_result() {
+        let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let dir = testing::temp_dir("ais-results");
+        let cfg = json!({ "map": "", "udp": rx.local_addr().unwrap().to_string() });
+        let mut msgs = vec![HostMessage::Hello(testing::hello(&dir, cfg))];
+        msgs.extend(chunks(&modulate(&type1(), 22_050.0), 162_025_000.0, 4, Some(21)));
+        msgs.push(concluded(&dir, 21, 162_025_000));
+        msgs.push(concluded(&dir, 22, 161_975_000));
+        msgs.push(concluded(&dir, 23, 154_430_000));
+        let got: Vec<(Outcome, String)> = testing::run::<AisPlugin>(msgs).results().into_iter().map(|r| (r.1, r.2)).collect();
+        assert_eq!(got, vec![(Outcome::Ok, String::new()), (Outcome::Skipped, "nothing decoded".into()), (Outcome::Skipped, "not an AIS channel".into()),]);
+    }
+
+    #[test]
+    fn a_call_whose_messages_didnt_all_go_failed() {
+        let dir = testing::temp_dir("ais-failed");
+        // .invalid never resolves (RFC 6761).
+        let cfg = json!({ "map": "", "udp": "nowhere.invalid:10110" });
+        let mut msgs = vec![HostMessage::Hello(testing::hello(&dir, cfg))];
+        msgs.extend(chunks(&modulate(&type1(), 22_050.0), 162_025_000.0, 4, Some(30)));
+        msgs.push(concluded(&dir, 30, 162_025_000));
+        let out = testing::run::<AisPlugin>(msgs);
+        assert!(out.ready(), "a name that doesn't resolve yet doesn't stop it starting");
+        assert_eq!(out.results()[0].1, Outcome::Failed);
+        let last = out.metrics().last().cloned().expect("metrics");
+        assert_eq!(last.endpoints[0].state, EndpointState::Down);
+        assert!(last.last_error_text.contains("can't find nowhere.invalid"), "{}", last.last_error_text);
+    }
+
+    #[test]
+    fn the_station_marks_the_map_and_the_farthest_vessel_is_on_the_card() {
+        let dir = testing::temp_dir("ais-station");
+        let cfg = json!({ "map": "", "latitude": 46.2012, "longitude": -123.3856 });
+        let mut msgs = vec![HostMessage::Hello(testing::hello(&dir, cfg))];
+        msgs.extend(chunks(&modulate(&type1(), 22_050.0), 162_025_000.0, 4, Some(21)));
+        let out = testing::run::<AisPlugin>(msgs);
+        let far = out.metrics().last().unwrap().extra["farthest, 10 min"].as_str().unwrap().to_string();
+        assert!(far.contains(" km (") && far.contains(" nmi)"), "{far}");
+        let half = testing::run::<AisPlugin>([HostMessage::Hello(testing::hello(&dir, json!({ "map": "", "latitude": 46.2 })))]);
+        assert!(!half.ready(), "a latitude with no longitude is a settings problem");
     }
 
     #[test]
@@ -565,7 +691,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_target_is_a_settings_problem() {
+    fn an_address_that_isnt_one_is_a_settings_problem() {
         let out = run(json!({ "udp": "not an address" }), Vec::new());
         assert!(!out.ready());
     }
