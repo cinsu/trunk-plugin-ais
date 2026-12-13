@@ -23,6 +23,10 @@ const MOST: usize = 8192;
 pub struct Station {
     pub name: String,
     pub messages: u64,
+    /// Where the antenna is, if given: (lat, lon).
+    pub at: Option<(f64, f64)>,
+    /// Rescue beacon alerts on: the map shows a banner for an active one.
+    pub alerts: bool,
 }
 
 /// Start serving on `addr` (`host:port`); the address it's on.
@@ -65,7 +69,14 @@ fn answer(mut conn: TcpStream, fleet: &Mutex<Fleet>, station: &Mutex<Station>) -
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
             let f = fleet.lock().unwrap_or_else(|e| e.into_inner());
             let s = station.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            let body = json!({ "now": now, "station": s.name, "messages": s.messages, "vessels": f.list() });
+            let body = json!({
+                "now": now,
+                "station": s.name,
+                "at": s.at.map(|(lat, lon)| json!({ "lat": lat, "lon": lon })),
+                "messages": s.messages,
+                "alerts": s.alerts,
+                "vessels": f.list(),
+            });
             ("200 OK", "application/json", body.to_string().into_bytes())
         }
         ("GET", _) => ("404 Not Found", "text/plain", b"Not found".to_vec()),
@@ -99,7 +110,7 @@ mod tests {
         let fleet = Arc::new(Mutex::new(Fleet::default()));
         let m = crate::message::parse(&crate::nmea::unarmor("15NWjwPP1Bo;=5DJJ1ki<ww82@E:", 0).unwrap()).unwrap();
         fleet.lock().unwrap().learn(&m, 100.0);
-        let station = Arc::new(Mutex::new(Station { name: "Lower Columbia".into(), messages: 7 }));
+        let station = Arc::new(Mutex::new(Station { name: "Lower Columbia".into(), messages: 7, at: Some((46.2, -123.38)), alerts: false }));
         let addr = serve("127.0.0.1:0", fleet, station).unwrap();
         let (status, page) = get(addr, "/");
         assert_eq!(status, "HTTP/1.1 200 OK");
@@ -110,6 +121,7 @@ mod tests {
         assert_eq!(status, "HTTP/1.1 200 OK");
         let v: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!((v["station"].as_str(), v["messages"].as_u64()), (Some("Lower Columbia"), Some(7)));
+        assert_eq!(v["at"]["lon"].as_f64(), Some(-123.38));
         assert_eq!(v["vessels"][0]["mmsi"], 367_653_630);
         assert_eq!(get(addr, "/nope").0, "HTTP/1.1 404 Not Found");
     }

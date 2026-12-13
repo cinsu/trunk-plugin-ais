@@ -17,22 +17,36 @@ waters and radios are welcome as issues, with a few minutes of saved taps if you
 
 - **Vessel map**: a page the plugin serves itself (by default at `http://127.0.0.1:8099/`, on the
   computer the recorder runs on): every vessel on a map with its course and track, and a list you can
-  search, newest first. Click one for its details. A rescue beacon shows as a red banner. The map
+  search, newest first. Click one for its details. With
+  **Station latitude** and **longitude** set, the station is marked too. The map
   tiles come from OpenStreetMap, so the map needs internet; the list works without it. What the
   plugin knows of each vessel is kept in its data folder (`vessels.json`) across restarts, for 7
   days after it was last heard.
 - **Vessels**: every message updates what the plugin knows of its vessel (name, call sign, type,
-  destination, last position). The plugin's card shows the messages decoded and the vessels heard in
-  the last 10 minutes.
+  destination, last position). The plugin's card shows the messages decoded, the vessels heard in
+  the last 10 minutes and, with the station's position set, how far off the farthest of them is.
 - **Kept with the call**: what a vessel says about itself (name, call sign, destination), safety
   messages and rescue beacons are sent back as `ais` products of the call they came on, so they
   show under the call and the Listen page's search finds them ("ORIENT POINT (9V9691), cargo, to
   USKAM, MMSI 563253800"). Position reports too, if **Keep position reports with calls** is on.
-- **NMEA out**: each message as `!AIVDM` sentences over UDP to any `host:port` listed in **Send
-  NMEA to**: OpenCPN, AIS-catcher, or a station feed for MarineTraffic, AISHub or VesselFinder.
-- **Rescue beacons**: an AIS-SART (MMSI 970…), man-overboard beacon (972…), EPIRB-AIS (974…), or a
-  report with status 14 (SART active) puts a warning on the plugin's card with its position, logs a
-  warning, and is kept with its call. The warning goes 30 minutes after the beacon was last heard.
+- **Sharing**: each message as `!AIVDM` sentences to the AIS networks in **Share with**
+  (MarineTraffic, AISHub, VesselFinder, MyShipTracking, ShipXplorer: pick one and give its port), and
+  over UDP to any `host:port` in **Other destinations** (OpenCPN, AIS-catcher). The card shows each
+  destination, the bytes sent, and the last success and error.
+- **A result for every call**: the recorder holds a call's files until each plugin taking recorded
+  calls has reported on it. AIS calls whose messages went everywhere are **ok**; ones with nothing
+  decoded, and calls on other channels, are **skipped**; ones whose messages didn't all go are
+  **failed** (so **Keep when a plugin fails** keeps them).
+- **Rescue beacons**: an AIS-SART (MMSI 970…), man-overboard beacon (972…) or EPIRB-AIS (974…) is
+  listed on the map and kept with its call, marked **active** or **test**. A beacon being tested
+  (status 15, "SART TEST") is common: crews and dealers test them. A ship reporting status 14 (SART
+  active) counts as an active AIS-SART.
+
+  **Rescue beacon alerts** is off by default. Turned on, an *active* beacon also puts a warning on
+  the plugin's card, logs a warning, and shows a red banner on the map, until 30 minutes after it
+  was last heard; tests never do. A beacon can be heard from a long way off, or be set off by
+  mistake, and the plugin can't tell. **This is not a distress alerting system: don't rely on it
+  for search and rescue.** Distress goes to the Coast Guard through its own systems.
 
 ## Setting up the channels
 
@@ -54,23 +68,32 @@ One RTL-SDR centred near 162.25 MHz covers both AIS channels and NOAA Weather Ra
 
 ## Sharing with MarineTraffic and other AIS networks
 
-AIS networks take NMEA over UDP from a station they've registered:
+AIS networks take NMEA from a station they've registered:
 
 1. Register a station with the network. MarineTraffic: **My Account → My stations → Add Receiving
-   Station**; it gives a destination address (`listener.marinetraffic.com`) and a port of your own,
-   shown under **My stations**.
-2. Put `host:port` on a line of its own in **Send NMEA to**, with a `#` note above it if you like:
-
-   ```
-   # MarineTraffic
-   listener.marinetraffic.com:12345
-   ```
+   Station**; it gives a port of your own, shown under **My stations**.
+2. In **Share with**, add a network, pick it, and give that port. The plugin knows each network's
+   address (MarineTraffic's is `listener.marinetraffic.com`). Choose TCP only if the network said
+   TCP. For a network not in the list, pick **Another** and give its host too.
 3. The plugin's card shows each destination as up once messages go to it. UDP can't confirm they
    arrived: the network's station page shows what it received, which can take a while for a new
    station.
 
-AISHub, VesselFinder and others work the same way, each with the address and port it gives you. A
-station that stops sending shows as offline, so share from a recorder that stays on.
+| Network | Address the plugin uses |
+|---|---|
+| MarineTraffic | `listener.marinetraffic.com` |
+| AISHub | `data.aishub.net` |
+| VesselFinder | `ais.vesselfinder.com` |
+| MyShipTracking | `178.162.215.175` |
+| ShipXplorer | `hub.shipxplorer.com` |
+
+If a network's name can't be found when the recorder starts (no internet yet), the plugin starts
+anyway and tries again each minute. A station that stops sending shows as offline, so share from a
+recorder that stays on.
+
+Upgrading from 0.1: lines in **Send NMEA to** carry over to **Other destinations** and keep working.
+Move a network's line to **Share with** if you like; don't list it in both, or it gets everything
+twice.
 
 ## Settings
 
@@ -78,7 +101,10 @@ station that stops sending shows as offline, so share from a recorder that stays
 |---|---|---|---|
 | Map address | `map` | `127.0.0.1:8099` | Where the map is served. `0.0.0.0:8099` for other devices on the network; empty for no map |
 | Station name | `station` | empty | Shown at the top of the map |
-| Send NMEA to | `udp` | empty | `host:port`, one a line; `#` starts a comment |
+| Station latitude, longitude | `latitude`, `longitude` | empty | Decimal degrees; both or neither. Marks the map, and the card shows the farthest vessel |
+| Share with | `share` | none | Each: `service`, `port`, `protocol` (`udp`/`tcp`), `host` (for `other`), `enabled` |
+| Other destinations | `udp` | empty | `host:port`, one a line; `#` starts a comment. UDP |
+| Rescue beacon alerts | `beaconAlerts` | off | Card warning and map banner for an active beacon. Not for search and rescue |
 | Keep position reports with calls | `positions` | off | |
 
 ## How it decodes

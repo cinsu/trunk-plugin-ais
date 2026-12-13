@@ -8,6 +8,7 @@ pub mod fleet;
 pub mod message;
 pub mod nmea;
 pub mod plugin;
+pub mod share;
 #[doc(hidden)]
 pub mod testing;
 pub mod web;
